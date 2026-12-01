@@ -102,6 +102,26 @@ class ConstraintChecker:
                 return False # None
         return False # None
 
+    def satisfying_traces(self, constraint: dict, event_log: D4PyEventLog,
+                      consider_vacuity: bool) -> set[int]:
+        """returns the indices of the traces in the log that satisfy the constraint(no early stopping) """
+
+        model = DeclareModel()
+        model.constraints.append(constraint)
+        model.set_constraints()
+
+        satisfied_traces = set()
+
+        for i, trace in enumerate(event_log.get_log()):
+            trc_res = self.check_trace_conformance(trace, model, consider_vacuity, event_log.activity_key)
+            if not trc_res:
+                break
+
+            if trc_res[0].state == TraceState.SATISFIED:
+                satisfied_traces.add(i)
+        return satisfied_traces
+
+
 class TemplateConstraintChecker(ABC):
 
     def __init__(self, traces: dict, completed: bool, activities: List[str], rules: dict,
