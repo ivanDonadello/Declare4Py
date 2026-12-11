@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from itertools import combinations
 from typing import Dict, Iterable, Optional, Set, Tuple
 
 from tqdm.auto import tqdm
@@ -10,6 +11,7 @@ from Declare4Py.ProcessMiningTasks.AbstractDiscovery import AbstractDiscovery
 from Declare4Py.ProcessModels.BranchedDeclareModel import BranchedDeclareModel, BranchingPolicy, BranchingSide
 from Declare4Py.ProcessModels.DeclareModel import DeclareModelTemplate
 from Declare4Py.Utils.Declare.Checkers import ConstraintChecker
+
 
 
 class BranchedDeclareMiner(AbstractDiscovery):
@@ -70,7 +72,7 @@ class BranchedDeclareMiner(AbstractDiscovery):
         return dict(groups)
 
     @staticmethod
-    def find_or_branches_bounded(targets: Dict[str, Set[int]], max_branches: int) -> Tuple[Set[str], Set[int]]:
+    def find_or_branches_bounded(branch_traces: Dict[str, Set[int]], max_branches: int) -> Tuple[Set[str], Set[int]]:
         """
         Greedy top down OR branching algorithm. Starts from all the branched activities (targets or sources)
         and repeatedly removes the one with the smallest contribution(the number of traces covered by
@@ -78,14 +80,14 @@ class BranchedDeclareMiner(AbstractDiscovery):
         alphabetical order of activities.
 
         Args:
-            targets: the branched activities of one group, each mapped to the set of traces satisfying
+            branch_traces: the branched activities of one group, each mapped to the set of traces satisfying
                 its singular constraint
             max_branches: the maximum number of activities in the branched side
 
         Returns:
             the chosen activities and the set of traces covered by their union.
         """
-        current = dict(targets)
+        current = dict(branch_traces)
         coverage = set().union(*current.values()) #union of all traces covered by the activities
         while len(current) > max_branches:
             contributions = {} #dictionary to save targets contribution
@@ -106,6 +108,84 @@ class BranchedDeclareMiner(AbstractDiscovery):
 
         return set(current), coverage
 
+
+    @staticmethod
+    def find_and_branches_bounded(branch_traces: Dict[str, Set[int]], max_branches: int, min_traces: float, next_traces: Optional[Dict[str, Dict[str, Set[int]]]] = None):
+        """
+        Greedy algorithm for AND Branching
+        Starts with the pair of activities that share the most traces and then tries to add more activities while keeoing enough common traces(more or equal to min_traces)
+        For chain templates activities must follow the order defined by the base template.
+        Ties keep first set found
+        """
+
+        if not branch_traces:
+            return set(), set()
+
+        if len(branch_traces) == 1: #if only one activity, we can't create pairs so returns single activity with its traces
+            activity = list(branch_traces)[0]
+            return {activity}, set(branch_traces[activity])
+
+        def number_of_traces(candidate):
+            branch, traces = candidate
+            return len(traces)
+
+        if next_traces is None:
+            is_chain = False
+        else:
+            is_chain = True
+
+        candidates = []
+        if not is_chain:
+            for activity1,activity2 in combinations(branch_traces, 2):
+                common_traces = branch_traces[activity1] & branch_traces[activity2] #find traces that are in both
+                candidates.append(({activity1, activity2}, common_traces))
+        else:
+            # for chain each branch followed by an activity of the base template
+            for activity, traces in branch_traces.items():
+                for next_activity, next_activity_traces in next_traces.get(activity, {}).items():
+                    common_traces = traces & next_activity_traces
+                    if common_traces:
+                        candidates.append(([activity, next_activity], common_traces))
+
+        if not candidates:
+            return set(), set()
+
+        best_branches, best_traces = max(candidates, key = number_of_traces)
+        number_of_branches = 2
+
+        while candidates and number_of_branches <= max_branches:
+            current_branches, current_traces = max(candidates, key = number_of_traces)
+
+            if len(current_traces) < min_traces:
+                break
+
+            best_branches = current_branches
+            best_traces = current_traces
+
+            candidates = []
+            if not is_chain:
+                for activity in branch_traces:
+                    if activity in best_branches:
+                        continue
+                    common_traces = branch_traces[activity] & best_traces
+                    if len(common_traces) > 1:
+                        candidates.append((best_branches|{activity}, common_traces))
+            else:
+                # chain case: continue the sequence from the last activity
+                last_activity = best_branches[-1]
+                for next_activity, next_activity_traces in next_traces.get(last_activity, {}).items():
+                    if next_activity in best_branches:
+                        continue
+                    common_traces = best_traces & next_activity_traces
+                    if common_traces:
+                        candidates.append((best_branches + [next_activity], common_traces))
+
+            number_of_branches += 1
+
+        return best_branches, best_traces
+
+
+
     def run(self, policy: BranchingPolicy = BranchingPolicy.OR, side: BranchingSide =BranchingSide.TARGET) -> BranchedDeclareModel:
         """
         Discovers target and source-branched constraints. For now only the OR policy is implemented.
@@ -115,29 +195,56 @@ class BranchedDeclareMiner(AbstractDiscovery):
         """
         policy = BranchingPolicy(policy)
         side = BranchingSide(side)
-        if policy != BranchingPolicy.OR:
-            raise NotImplementedError("Policy not implemented yet")
         n = self.event_log.get_length()
         min_traces = self.min_support * n
 
-        model = BranchedDeclareModel()
+        groups =  self.compute_trace_sets(side)
 
+        # chain AND needs the base template grouped by activation (first activity)
+        if policy == BranchingPolicy.AND:
+            if side == BranchingSide.TARGET:
+                activation_groups = groups
+            else:
+                activation_groups = self.compute_trace_sets(BranchingSide.TARGET)
+
+        model = BranchedDeclareModel() #empty branchdeclare model
         used_activities = set() #activities present in found constraints
-        for (template_name, fixed), branches in self.compute_trace_sets(side).items():
-            branch, traces = self.find_or_branches_bounded(branches, self.max_branches) #finds activities and covered traces
-            if len(traces) >= min_traces:
-                branch = sorted(branch)
-                if side == BranchingSide.TARGET:
-                    activities = [fixed, branch]
-                else:
-                    activities = [branch, fixed]
-                model.constraints.append({"template": DeclareModelTemplate[template_name],
-                                          "activities": activities,
-                                          "condition": ("", "", ""),
-                                          "branching": {"side": side, "policy": policy},
-                                          "support": len(traces) / n,
-                                          "traces": traces})
-                used_activities.update([fixed, *branch])
+
+        for (template_name, fixed), branch_traces in groups.items():
+            is_chain = template_name.startswith("CHAIN")
+
+            if policy == BranchingPolicy.OR:
+                branches, traces = self.find_or_branches_bounded(branch_traces, self.max_branches)  #finds activities and covered traces
+
+            elif policy == BranchingPolicy.AND:
+                next_traces = None
+                if is_chain:
+                    base_template = template_name.removeprefix("CHAIN_")  # eg RESPONSE
+                    next_traces = {activity: activation_groups.get((base_template, activity), {})
+                                   for activity in self.activities}
+                branches, traces = self.find_and_branches_bounded(branch_traces, self.max_branches, min_traces, next_traces)
+            else:
+                raise NotImplementedError("Policy not implemented yet")
+
+            if len(traces) < min_traces :
+                continue
+            if policy == BranchingPolicy.AND and is_chain:
+                branches = list(branches)
+            else:
+                branches = sorted(branches)
+
+
+            if side == BranchingSide.TARGET:
+                activities = [fixed, branches]
+            else:
+                activities = [branches, fixed]
+            model.constraints.append({"template": DeclareModelTemplate[template_name],
+                                        "activities": activities,
+                                        "condition": ("", "", ""),
+                                        "branching": {"side": side, "policy": policy},
+                                        "support": len(traces) / n,
+                                        "traces": traces})
+            used_activities.update([fixed, *branches])
         model.activities = sorted(used_activities) #only activities used in the constraints instead of the whole log, can be changed
         model.set_constraints()
         self.process_model = model

@@ -80,7 +80,31 @@ class TestBranchedDeclareMiner(unittest.TestCase):
         expected_constraint = "Response[OR{Review, Submit}, Approve] | | |"
         self.assertIn(expected_constraint, model.serialized_constraints)
 
+    def test_and_branching(self):
+        targets = {"Approve": {0, 1, 2, 3}, "Review": {0, 1, 2}, "Notify": {1, 2, 3}, "Archive": {3}}
+        # nr branches = 2: best pair is Approve and Review (3 traces in common)
+        self.assertEqual(BranchedDeclareMiner.find_and_branches_bounded(targets, 2, 2),
+                         ({"Approve", "Review"}, {0, 1, 2}))
+        # nr branches = 2: adding Notify results in 2 traces, enough for min_traces = 2
+        self.assertEqual(BranchedDeclareMiner.find_and_branches_bounded( targets, 3, 2),
+                         ({"Approve", "Review", "Notify"}, {1, 2}))
+        # min_traces = 3: adding Notify drops to 2 traces, so it stops at approve and review
+        self.assertEqual(BranchedDeclareMiner.find_and_branches_bounded(targets, 3, 3),
+                         ({"Approve", "Review"}, {0, 1, 2}))
 
+    def test_and_branching_chain(self):
+        # ChainResponse traces for each branch, and Response traces from each activity
+        branch_traces = {"B": {0, 1, 2}, "D": {3}}
+        next_traces = {"B": {"C": {0, 1}, "E": {2}}, "C": {"F": {0, 1}}, "D": {"C": {3}}}
+        # nr_branches = 2: B then C
+        self.assertEqual(BranchedDeclareMiner.find_and_branches_bounded(branch_traces, 2, 2, next_traces),
+                         (["B", "C"], {0, 1}))
+        # nr_branches = 3: the sequence continues from C with F
+        self.assertEqual(BranchedDeclareMiner.find_and_branches_bounded(branch_traces, 3, 2, next_traces),
+                         (["B", "C", "F"], {0, 1}))
+        # min_traces = 3: B then C has only 2 traces, keep starting pair
+        self.assertEqual(BranchedDeclareMiner.find_and_branches_bounded(branch_traces, 3, 3, next_traces),
+                         (["B", "C"], {0, 1}))
 
 if __name__ == "__main__":
     unittest.main()
