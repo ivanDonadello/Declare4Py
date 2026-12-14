@@ -4,7 +4,7 @@ from pathlib import Path
 from Declare4Py.D4PyEventLog import D4PyEventLog
 from Declare4Py.ProcessMiningTasks.Discovery.BranchedDeclareMiner import BranchedDeclareMiner
 from Declare4Py.ProcessModels.DeclareModel import DeclareModelTemplate
-from Declare4Py.ProcessModels.BranchedDeclareModel import BranchingSide
+from Declare4Py.ProcessModels.BranchedDeclareModel import BranchingSide, BranchingPolicy
 
 LOG_PATH = Path(__file__).resolve().parents[3] / "test_logs" / "branched_example.xes"
 
@@ -105,6 +105,45 @@ class TestBranchedDeclareMiner(unittest.TestCase):
         # min_traces = 3: B then C has only 2 traces, keep starting pair
         self.assertEqual(BranchedDeclareMiner.find_and_branches_bounded(branch_traces, 3, 3, next_traces),
                          (["B", "C"], {0, 1}))
+
+    def test_xor_branching(self):
+        branch_traces = {"A": {0}, "B": {1}, "C": {2}, "D": {0, 1}}
+        # nr_branches = 2: C xor D holds in 0, 1, 2 (best pair)
+        self.assertEqual(BranchedDeclareMiner.find_xor_branches_bounded(branch_traces, 2, 2),
+                         ({"C", "D"}, {0, 1, 2}))
+        # nr_branches = 3: adding A removes trace 0 (now two branches hold there)
+        self.assertEqual(BranchedDeclareMiner.find_xor_branches_bounded(branch_traces, 3, 2),
+                         ({"A", "C", "D"}, {1, 2}))
+        # min_traces = 3: adding a branch drops to 2 traces, keep the pair
+        self.assertEqual(BranchedDeclareMiner.find_xor_branches_bounded(branch_traces, 3, 3),
+                         ({"C", "D"}, {0, 1, 2}))
+
+    def test_single_branch_equals_standard(self):
+        # with only Submit and Approve, every group has a single branch, so the branched constraint must be the standard Response(Submit, Approve)
+        expected_traces = {0, 1}  # case1 and case2: Submit followed by Approve
+
+        for policy in [BranchingPolicy.OR, BranchingPolicy.AND]:
+            miner = BranchedDeclareMiner(self.log, consider_vacuity=False, min_support=0.5,
+                                         templates=[DeclareModelTemplate.RESPONSE],
+                                         activities=["Submit", "Approve"],
+                                         max_branches=2, verbose=False)
+            model = miner.run(policy=policy)
+
+            self.assertEqual(len(model.constraints), 1)
+            constraint = model.constraints[0]
+            self.assertEqual(constraint["activities"], ["Submit", ["Approve"]])
+            self.assertEqual(constraint["traces"], expected_traces)
+            self.assertAlmostEqual(constraint["support"], 2 / 3)
+
+        # with XOR the single branch is not repeated, only the standard constraint is kept
+        miner = BranchedDeclareMiner(self.log, consider_vacuity=False, min_support=0.5,
+                                     templates=[DeclareModelTemplate.RESPONSE],
+                                     activities=["Submit", "Approve"],
+                                     max_branches=2, verbose=False)
+        model = miner.run(policy=BranchingPolicy.XOR)
+        self.assertEqual(len(model.constraints), 1)
+        self.assertIsNone(model.constraints[0]["branching"])
+        self.assertIn("Response[Submit, Approve] | | |", model.serialized_constraints)
 
 if __name__ == "__main__":
     unittest.main()

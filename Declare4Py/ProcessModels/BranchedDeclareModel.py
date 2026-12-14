@@ -38,6 +38,10 @@ class BranchedDeclareModel(DeclareModel):
     @staticmethod
     def format_activities(constraint):
         """Returns the two parameters as strings, writing the branched side as POLICY{a, b}"""
+
+        if constraint["branching"] is None:
+            return list(constraint["activities"])  # singular constraints
+
         policy = constraint["branching"]["policy"]
         parts = []
         for side in constraint["activities"]:
